@@ -98,7 +98,27 @@
         <h2>OAuth 2.0</h2>
         <p>Configuration settings for OAuth 2.0 authentication provider.</p>
 
-        <form class="ui form" action="#" id="oauth2Settings">
+        <div class="ui top attached tabular menu oauth2Tabs">
+            <a class="item active" data-tab="oauth2_clients_tab">OIDC Clients</a>
+            <a class="item" data-tab="oauth2_legacy_tab">Legacy Settings</a>
+        </div>
+
+        <div class="ui bottom attached tab segment active" data-tab="oauth2_clients_tab">
+            <!-- Multiple OIDC Clients Management -->
+            <h3>OIDC Clients</h3>
+            <p>Manage multiple OIDC client configurations. Each domain can be configured to use a specific OIDC client.</p>
+            
+            <div id="oidcClientsList" style="margin-top: 1em;">
+                <!-- Clients will be loaded here -->
+            </div>
+
+            <button class="ui basic button" type="button" id="addOIDCClientBtn" style="margin-top: 1em;"><i class="green plus icon"></i> Add OIDC Client</button>
+        </div>
+
+        <div class="ui bottom attached tab segment" data-tab="oauth2_legacy_tab">
+            <!-- Legacy OAuth2 Settings -->
+            <h3>Legacy OAuth2 Settings</h3>
+            <p><strong>Note:</strong> These settings are for backward compatibility. It's recommended to use the OIDC Clients tab above for managing multiple clients.</p>
             <div class="field">
                 <label for="oauth2ClientId">Client ID</label>
                 <input type="text" id="oauth2ClientId" name="oauth2ClientId" placeholder="Enter Client ID">
@@ -169,6 +189,7 @@
             <button class="ui basic button" type="button" id="oauth2Clear"><i class="red trash icon"></i> Clear</button>
         </form>
         </div>
+        </div>
         <div class="ui bottom attached tab segment" data-tab="zoraxy_sso_tab">
             <!-- Zoraxy SSO -->
             <h3>Zoraxy SSO</h3>
@@ -179,6 +200,7 @@
 
 <script>
     $(".ssoTabs .item").tab();
+    $(".oauth2Tabs .item").tab();
 
     $(document).ready(function() {
         /* Load Forward Authz settings from backend */
@@ -186,6 +208,9 @@
 
         /* Load OAuth 2.0 settings from backend */
         getOAuth20Settings();
+
+        /* Load OIDC clients */
+        loadOIDCClientsList();
 
         /* Add more initialization code here if needed */
     });
@@ -400,4 +425,239 @@
 
     /* Bind UI events */
     $(".sso .advanceSettings").accordion();
+
+    /*
+        OIDC Clients Management
+    */
+    function loadOIDCClientsList() {
+        $.cjax({
+            url: '/api/sso/oidc-clients',
+            method: 'GET',
+            dataType: 'json',
+            success: function(clients) {
+                let container = $('#oidcClientsList');
+                container.empty();
+
+                if (!clients || clients.length === 0) {
+                    container.html('<p><em>No OIDC clients configured. Click "Add OIDC Client" to create one.</em></p>');
+                    return;
+                }
+
+                clients.forEach(function(client) {
+                    let clientCard = $(`
+                        <div class="ui card" style="width: 100%; margin-bottom: 1em;">
+                            <div class="content">
+                                <div class="header">${client.clientId}</div>
+                                <div class="meta">
+                                    ${client.wellKnownUrl ? 'Well-Known URL: ' + client.wellKnownUrl : 'Manual Configuration'}
+                                </div>
+                                <div class="description">
+                                    <p><strong>Code Challenge Method:</strong> ${client.codeChallengeMethod || 'plain'}</p>
+                                    ${client.serverUrl ? '<p><strong>Server URL:</strong> ' + client.serverUrl + '</p>' : ''}
+                                    ${client.scopes ? '<p><strong>Scopes:</strong> ' + client.scopes + '</p>' : ''}
+                                </div>
+                            </div>
+                            <div class="extra content">
+                                <button class="ui basic button editOIDCClientBtn" data-client-id="${client.clientId}">
+                                    <i class="edit icon"></i> Edit
+                                </button>
+                                <button class="ui basic red button deleteOIDCClientBtn" data-client-id="${client.clientId}">
+                                    <i class="trash icon"></i> Delete
+                                </button>
+                            </div>
+                        </div>
+                    `);
+                    container.append(clientCard);
+                });
+
+                // Bind edit and delete buttons
+                $('.editOIDCClientBtn').off('click').on('click', function() {
+                    let clientId = $(this).data('client-id');
+                    editOIDCClient(clientId);
+                });
+
+                $('.deleteOIDCClientBtn').off('click').on('click', function() {
+                    let clientId = $(this).data('client-id');
+                    deleteOIDCClient(clientId);
+                });
+            },
+            error: function(jqXHR, textStatus, errorThrown) {
+                console.error('Error loading OIDC clients:', textStatus, errorThrown);
+                $('#oidcClientsList').html('<p style="color: red;">Error loading OIDC clients. Check console for details.</p>');
+            }
+        });
+    }
+
+    function editOIDCClient(clientId) {
+        // Load client details and show edit modal
+        $.cjax({
+            url: '/api/sso/oidc-clients?clientId=' + encodeURIComponent(clientId),
+            method: 'GET',
+            dataType: 'json',
+            success: function(client) {
+                showOIDCClientModal(client);
+            },
+            error: function(jqXHR, textStatus, errorThrown) {
+                console.error('Error loading OIDC client:', textStatus, errorThrown);
+                msgbox('Error loading OIDC client', false);
+            }
+        });
+    }
+
+    function showOIDCClientModal(client) {
+        client = client || {};
+        let modal = $(`
+            <div class="ui modal" id="oidcClientModal">
+                <i class="close icon"></i>
+                <div class="header">${client.clientId ? 'Edit OIDC Client' : 'Add OIDC Client'}</div>
+                <div class="content">
+                    <form class="ui form" id="oidcClientForm">
+                        <div class="field">
+                            <label>Client ID</label>
+                            <input type="text" name="clientId" value="${client.clientId || ''}" ${client.clientId ? 'readonly' : ''} required>
+                            <small>Unique identifier for this OIDC client</small>
+                        </div>
+                        <div class="field">
+                            <label>Client Secret</label>
+                            <input type="password" name="clientSecret" value="" ${client.clientId ? 'placeholder="Leave blank to keep current secret"' : ''} ${!client.clientId ? 'required' : ''}>
+                            <small>Secret key of the OAuth2 application${client.clientId ? '. Leave blank to keep the current secret.' : ''}</small>
+                        </div>
+                        <div class="field">
+                            <label>Code Challenge Method</label>
+                            <select class="ui dropdown" name="codeChallengeMethod">
+                                <option value="plain" ${(!client.codeChallengeMethod || client.codeChallengeMethod === 'plain') ? 'selected' : ''}>Plain</option>
+                                <option value="PKCE" ${client.codeChallengeMethod === 'PKCE' ? 'selected' : ''}>PKCE</option>
+                                <option value="PKCE_S256" ${client.codeChallengeMethod === 'PKCE_S256' ? 'selected' : ''}>PKCE (S256)</option>
+                            </select>
+                        </div>
+                        <div class="field">
+                            <label>Discovery URL (Well-Known URL)</label>
+                            <input type="text" name="wellKnownUrl" value="${client.wellKnownUrl || ''}" placeholder="https://example.com/.well-known/openid-configuration">
+                            <small>URL to the OpenID Connect 1.0 Discovery document. If provided, other URLs will be auto-discovered.</small>
+                        </div>
+                        <div class="field">
+                            <label>Authorization URL</label>
+                            <input type="text" name="serverUrl" value="${client.serverUrl || ''}" placeholder="https://example.com/oauth/authorize">
+                            <small>Required if Well-Known URL is not provided</small>
+                        </div>
+                        <div class="field">
+                            <label>Token URL</label>
+                            <input type="text" name="tokenUrl" value="${client.tokenUrl || ''}" placeholder="https://example.com/oauth/token">
+                            <small>Required if Well-Known URL is not provided</small>
+                        </div>
+                        <div class="field">
+                            <label>User Info URL</label>
+                            <input type="text" name="userInfoUrl" value="${client.userInfoUrl || ''}" placeholder="https://example.com/userinfo">
+                            <small>Required if Well-Known URL is not provided</small>
+                        </div>
+                        <div class="field">
+                            <label>Scopes</label>
+                            <input type="text" name="scopes" value="${client.scopes || ''}" placeholder="openid,profile,email">
+                            <small>Comma-separated list of scopes. Required if Well-Known URL is not provided</small>
+                        </div>
+                        <div class="field">
+                            <label>Configuration Cache Time</label>
+                            <input type="text" name="configurationCacheTime" value="${client.configurationCacheTime || '60s'}" placeholder="60s">
+                            <small>Time to cache OAuth2 configuration before refresh (e.g. 1m, 10m, 1h). Defaults to 60s.</small>
+                        </div>
+                    </form>
+                </div>
+                <div class="actions">
+                    <div class="ui cancel button">Cancel</div>
+                    <div class="ui primary button" id="saveOIDCClientBtn">Save</div>
+                </div>
+            </div>
+        `);
+
+        $('body').append(modal);
+        modal.modal('show');
+        modal.find('.dropdown').dropdown();
+
+        $('#saveOIDCClientBtn').off('click').on('click', function() {
+            saveOIDCClient();
+        });
+
+        modal.on('hidden.bs.modal', function() {
+            modal.remove();
+        });
+    }
+
+    function saveOIDCClient() {
+        let form = $('#oidcClientForm');
+        let formData = {};
+        form.serializeArray().forEach(function(item) {
+            formData[item.name] = item.value;
+        });
+
+        // Validate required fields
+        if (!formData.clientId) {
+            msgbox('Client ID is required', false);
+            return;
+        }
+
+        if (!formData.clientSecret && !formData.clientId) {
+            msgbox('Client Secret is required for new clients', false);
+            return;
+        }
+
+        // If updating existing client and secret is empty, remove it from formData so backend keeps existing secret
+        if (formData.clientId && !formData.clientSecret) {
+            delete formData.clientSecret;
+        }
+
+        // If wellKnownUrl is not provided, require other fields
+        if (!formData.wellKnownUrl) {
+            if (!formData.serverUrl || !formData.tokenUrl || !formData.userInfoUrl || !formData.scopes) {
+                msgbox('Either Well-Known URL must be provided, or Authorization URL, Token URL, User Info URL, and Scopes must all be provided', false);
+                return;
+            }
+        }
+
+        $.cjax({
+            url: '/api/sso/oidc-clients',
+            method: 'POST',
+            data: formData,
+            success: function(data) {
+                if (data.error !== undefined) {
+                    msgbox(data.error, false);
+                    return;
+                }
+                $('#oidcClientModal').modal('hide');
+                loadOIDCClientsList();
+                msgbox('OIDC client saved successfully', true);
+            },
+            error: function(jqXHR, textStatus, errorThrown) {
+                console.error('Error saving OIDC client:', textStatus, errorThrown);
+                msgbox('Error saving OIDC client', false);
+            }
+        });
+    }
+
+    function deleteOIDCClient(clientId) {
+        if (!confirm('Are you sure you want to delete OIDC client "' + clientId + '"? This action cannot be undone.')) {
+            return;
+        }
+
+        $.cjax({
+            url: '/api/sso/oidc-clients',
+            method: 'DELETE',
+            data: { clientId: clientId },
+            success: function(data) {
+                if (data.error !== undefined) {
+                    msgbox(data.error, false);
+                    return;
+                }
+                loadOIDCClientsList();
+                msgbox('OIDC client deleted successfully', true);
+            },
+            error: function(jqXHR, textStatus, errorThrown) {
+                console.error('Error deleting OIDC client:', textStatus, errorThrown);
+                msgbox('Error deleting OIDC client', false);
+            }
+        });
+    }
+
+    $('#addOIDCClientBtn').off('click').on('click', function() {
+        showOIDCClientModal();
+    });
 </script>

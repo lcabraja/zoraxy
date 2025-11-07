@@ -175,6 +175,9 @@ type AuthenticationProvider struct {
 	ForwardAuthResponseClientHeaders  []string // List of headers to copy from the forward auth server response to the client response.
 	ForwardAuthRequestHeaders         []string // List of headers to copy from the original request to the auth server. If empty all are copied.
 	ForwardAuthRequestExcludedCookies []string // List of cookies to exclude from the request after sending it to the forward auth server.
+
+	/* OAuth2 Settings */
+	OAuth2ClientId string // OIDC client ID to use for this endpoint. If empty, uses the default/global OAuth2 client.
 }
 
 // A proxy endpoint record, a general interface for handling inbound routing
