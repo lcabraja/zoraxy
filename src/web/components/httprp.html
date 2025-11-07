@@ -428,6 +428,13 @@
                                     </div>
                                 </div>
                             </div>
+                            <div class="field oauth2ClientSelector" style="display: none; margin-top: 0.5em;">
+                                <label>OIDC Client</label>
+                                <select class="ui dropdown oauth2ClientId" id="oauth2ClientId">
+                                    <option value="">Default OAuth2 Client</option>
+                                </select>
+                                <small>Select which OIDC client configuration to use for this domain. Configure clients in SSO / OAuth2 settings.</small>
+                            </div>
                             <br>
                             <button class="ui basic compact small button editBasicAuthCredentialsBtn" style="margin-left: 0.4em; margin-top: 0.4em;"><i class="ui blue user circle icon"></i> Basic Auth Credentials</button>
                             
@@ -893,6 +900,7 @@
         let disableChunkedTransferEncoding = $(editor).find(".DisableChunkedTransferEncoding")[0].checked;
         let disableLogging = $(editor).find(".DisableLogging")[0].checked;
         let tags = getTagsArrayFromEndpoint(uuid);
+        let oauth2ClientId = $(editor).find(".oauth2ClientId").val() || "";
         if (tags.length > 0){
             tags = tags.join(",");
         }else{
@@ -912,6 +920,11 @@
                 "ratenum" :rateLimit,
                 "tags": tags,
             };
+        
+        // Add OAuth2 client ID if OAuth2 is selected
+        if (authProviderType == "3" && oauth2ClientId) {
+            cfgPayload.oauth2ClientId = oauth2ClientId;
+        }
         console.log("updating proxy config:", cfgPayload);
 
         $.cjax({
@@ -927,6 +940,38 @@
                 }
             }
         })
+    }
+
+    // Load OIDC clients for the dropdown
+    function loadOIDCClients(editor, selectedClientId) {
+        selectedClientId = selectedClientId || "";
+        $.cjax({
+            url: '/api/sso/oidc-clients',
+            method: 'GET',
+            dataType: 'json',
+            success: function(clients) {
+                let dropdown = editor.find(".oauth2ClientId");
+                dropdown.empty();
+                dropdown.append('<option value="">Default OAuth2 Client</option>');
+                
+                if (clients && clients.length > 0) {
+                    clients.forEach(function(client) {
+                        let option = $('<option></option>')
+                            .attr('value', client.clientId)
+                            .text(client.clientId);
+                        if (client.clientId === selectedClientId) {
+                            option.prop('selected', true);
+                        }
+                        dropdown.append(option);
+                    });
+                }
+                
+                dropdown.dropdown('refresh');
+            },
+            error: function(jqXHR, textStatus, errorThrown) {
+                console.error('Error loading OIDC clients:', textStatus, errorThrown);
+            }
+        });
     }
 
     //Generic functions for delete rp endpoints 
@@ -1393,6 +1438,24 @@
         }
 
         editor.find(".authProviderPicker input[type='radio']").off("change").on("change", function() {
+            // Show/hide OIDC client selector based on auth method
+            if ($(this).val() == "3") {
+                editor.find(".oauth2ClientSelector").show();
+                loadOIDCClients(editor);
+            } else {
+                editor.find(".oauth2ClientSelector").hide();
+            }
+            saveProxyInlineEdit(uuid);
+        });
+
+        // Load OIDC client if OAuth2 is selected
+        if (subd.AuthenticationProvider.AuthMethod == 0x3) {
+            editor.find(".oauth2ClientSelector").show();
+            loadOIDCClients(editor, subd.AuthenticationProvider.OAuth2ClientId || "");
+        }
+
+        // Handle OIDC client dropdown change
+        editor.find(".oauth2ClientId").off("change").on("change", function() {
             saveProxyInlineEdit(uuid);
         });
 

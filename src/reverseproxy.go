@@ -609,6 +609,11 @@ func ReverseProxyHandleEditEndpoint(w http.ResponseWriter, r *http.Request) {
 		newProxyEndpoint.AuthenticationProvider.AuthMethod = dynamicproxy.AuthMethodForward
 	} else if authProviderType == 3 {
 		newProxyEndpoint.AuthenticationProvider.AuthMethod = dynamicproxy.AuthMethodOauth2
+		// Get OAuth2 client ID if provided
+		oauth2ClientId, err := utils.PostPara(r, "oauth2ClientId")
+		if err == nil {
+			newProxyEndpoint.AuthenticationProvider.OAuth2ClientId = oauth2ClientId
+		}
 	} else {
 		newProxyEndpoint.AuthenticationProvider.AuthMethod = dynamicproxy.AuthMethodNone
 	}
