@@ -26,6 +26,7 @@ func GetDefaultAuthenticationProvider() *AuthenticationProvider {
 		ForwardAuthResponseClientHeaders:  []string{},
 		ForwardAuthRequestHeaders:         []string{},
 		ForwardAuthRequestExcludedCookies: []string{},
+		OAuth2:                            nil,
 	}
 }
 

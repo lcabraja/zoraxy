@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"imuslab.com/zoraxy/mod/auth"
+	"imuslab.com/zoraxy/mod/auth/sso/oauth2"
 	"imuslab.com/zoraxy/mod/dynamicproxy"
 	"imuslab.com/zoraxy/mod/dynamicproxy/loadbalance"
 	"imuslab.com/zoraxy/mod/dynamicproxy/permissionpolicy"
@@ -496,6 +497,7 @@ func ReverseProxyHandleAddEndpoint(w http.ResponseWriter, r *http.Request) {
 		SystemWideLogger.PrintAndLog("proxy-config", "Unable to save new proxy rule to file", err)
 		return
 	}
+	invalidateOAuth2CacheForEndpoint(proxyEndpointCreated)
 
 	//Update utm if exists
 	UpdateUptimeMonitorTargets()
@@ -633,6 +635,7 @@ func ReverseProxyHandleEditEndpoint(w http.ResponseWriter, r *http.Request) {
 
 	//Save it to file
 	SaveReverseProxyConfig(newProxyEndpoint)
+	invalidateOAuth2CacheForEndpoint(newProxyEndpoint)
 
 	//Update uptime monitor targets
 	UpdateUptimeMonitorTargets()
@@ -691,6 +694,9 @@ func ReverseProxyHandleAlias(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		utils.SendErrorResponse(w, "Alias update failed")
 		SystemWideLogger.PrintAndLog("proxy-config", "Unable to save alias update", err)
+	}
+	if err == nil {
+		invalidateOAuth2CacheForEndpoint(newProxyEndpoint)
 	}
 
 	utils.SendOK(w)
@@ -844,6 +850,11 @@ func DeleteProxyEndpoint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	targetProxy, loadErr := dynamicProxyRouter.LoadProxy(ep)
+	if loadErr == nil {
+		invalidateOAuth2CacheForEndpoint(targetProxy)
+	}
+
 	//Remove the config from runtime
 	err = dynamicProxyRouter.RemoveProxyEndpointByRootname(ep)
 	if err != nil {
@@ -969,6 +980,194 @@ func UpdateProxyBasicAuthCredentials(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid usage", http.StatusMethodNotAllowed)
 	}
 
+}
+
+func invalidateOAuth2CacheForEndpoint(pe *dynamicproxy.ProxyEndpoint) {
+	if oauth2Router == nil || pe == nil {
+		return
+	}
+
+	oauth2Router.InvalidateHost(pe.RootOrMatchingDomain)
+	for _, alias := range pe.MatchingDomainAlias {
+		if strings.TrimSpace(alias) == "" {
+			continue
+		}
+		oauth2Router.InvalidateHost(alias)
+	}
+}
+
+func HandleProxyOAuth2Settings(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		handleProxyOAuth2SettingsGET(w, r)
+	case http.MethodPost:
+		handleProxyOAuth2SettingsPOST(w, r)
+	case http.MethodDelete:
+		handleProxyOAuth2SettingsDELETE(w, r)
+	default:
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func handleProxyOAuth2SettingsGET(w http.ResponseWriter, r *http.Request) {
+	ep, err := utils.GetPara(r, "ep")
+	if err != nil {
+		utils.SendErrorResponse(w, "invalid ep given")
+		return
+	}
+
+	targetProxy, err := dynamicProxyRouter.LoadProxy(ep)
+	if err != nil {
+		utils.SendErrorResponse(w, err.Error())
+		return
+	}
+
+	response := map[string]interface{}{
+		"clientId":                   "",
+		"wellKnownUrl":               "",
+		"serverUrl":                  "",
+		"tokenUrl":                   "",
+		"userInfoUrl":                "",
+		"scopes":                     "",
+		"codeChallengeMethod":        "",
+		"configurationCacheDuration": "",
+		"clientSecretSet":            false,
+	}
+
+	if targetProxy.AuthenticationProvider != nil && targetProxy.AuthenticationProvider.OAuth2 != nil {
+		oauthConfig := targetProxy.AuthenticationProvider.OAuth2
+		response["clientId"] = oauthConfig.ClientID
+		response["wellKnownUrl"] = oauthConfig.WellKnownUrl
+		response["serverUrl"] = oauthConfig.ServerURL
+		response["tokenUrl"] = oauthConfig.TokenURL
+		response["userInfoUrl"] = oauthConfig.UserInfoURL
+		response["scopes"] = oauthConfig.Scopes
+		response["codeChallengeMethod"] = oauthConfig.CodeChallengeMethod
+		response["configurationCacheDuration"] = oauthConfig.ConfigurationCacheDuration
+		response["clientSecretSet"] = strings.TrimSpace(oauthConfig.ClientSecret) != ""
+	}
+
+	js, _ := json.Marshal(response)
+	utils.SendJSONResponse(w, string(js))
+}
+
+func handleProxyOAuth2SettingsPOST(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		utils.SendErrorResponse(w, "invalid form data")
+		return
+	}
+
+	ep := strings.TrimSpace(r.Form.Get("ep"))
+	if ep == "" {
+		utils.SendErrorResponse(w, "invalid ep given")
+		return
+	}
+
+	targetProxy, err := dynamicProxyRouter.LoadProxy(ep)
+	if err != nil {
+		utils.SendErrorResponse(w, err.Error())
+		return
+	}
+
+	if targetProxy.AuthenticationProvider == nil {
+		targetProxy.AuthenticationProvider = dynamicproxy.GetDefaultAuthenticationProvider()
+	}
+
+	clientConfig := targetProxy.AuthenticationProvider.OAuth2
+	if clientConfig == nil {
+		clientConfig = &oauth2.ClientConfig{}
+	} else {
+		clientConfig = clientConfig.Clone()
+	}
+
+	clientID := strings.TrimSpace(r.Form.Get("clientId"))
+	if clientID == "" {
+		utils.SendErrorResponse(w, "clientId not defined")
+		return
+	}
+	clientConfig.ClientID = clientID
+
+	if _, provided := r.Form["clientSecret"]; provided {
+		clientSecret := strings.TrimSpace(r.Form.Get("clientSecret"))
+		if clientSecret != "" {
+			clientConfig.ClientSecret = clientSecret
+		} else {
+			clearSecret := strings.EqualFold(strings.TrimSpace(r.Form.Get("clearSecret")), "true")
+			if clearSecret {
+				clientConfig.ClientSecret = ""
+			}
+		}
+	}
+
+	if strings.TrimSpace(clientConfig.ClientSecret) == "" {
+		utils.SendErrorResponse(w, "clientSecret not defined")
+		return
+	}
+
+	clientConfig.WellKnownUrl = strings.TrimSpace(r.Form.Get("wellKnownUrl"))
+	clientConfig.ServerURL = strings.TrimSpace(r.Form.Get("serverUrl"))
+	clientConfig.TokenURL = strings.TrimSpace(r.Form.Get("tokenUrl"))
+	clientConfig.UserInfoURL = strings.TrimSpace(r.Form.Get("userInfoUrl"))
+	clientConfig.Scopes = strings.TrimSpace(r.Form.Get("scopes"))
+
+	codeChallengeMethod := strings.TrimSpace(r.Form.Get("codeChallengeMethod"))
+	if codeChallengeMethod != "" {
+		clientConfig.CodeChallengeMethod = codeChallengeMethod
+	}
+
+	cacheDuration := strings.TrimSpace(r.Form.Get("configurationCacheDuration"))
+	if cacheDuration != "" {
+		if _, err := time.ParseDuration(cacheDuration); err != nil {
+			utils.SendErrorResponse(w, "invalid configurationCacheDuration")
+			return
+		}
+		clientConfig.ConfigurationCacheDuration = cacheDuration
+	}
+
+	targetProxy.AuthenticationProvider.OAuth2 = clientConfig
+
+	if err := SaveReverseProxyConfig(targetProxy); err != nil {
+		utils.SendErrorResponse(w, err.Error())
+		return
+	}
+
+	targetProxy.UpdateToRuntime()
+	invalidateOAuth2CacheForEndpoint(targetProxy)
+
+	utils.SendOK(w)
+}
+
+func handleProxyOAuth2SettingsDELETE(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		utils.SendErrorResponse(w, "invalid form data")
+		return
+	}
+
+	ep := strings.TrimSpace(r.Form.Get("ep"))
+	if ep == "" {
+		utils.SendErrorResponse(w, "invalid ep given")
+		return
+	}
+
+	targetProxy, err := dynamicProxyRouter.LoadProxy(ep)
+	if err != nil {
+		utils.SendErrorResponse(w, err.Error())
+		return
+	}
+
+	if targetProxy.AuthenticationProvider != nil {
+		targetProxy.AuthenticationProvider.OAuth2 = nil
+	}
+
+	if err := SaveReverseProxyConfig(targetProxy); err != nil {
+		utils.SendErrorResponse(w, err.Error())
+		return
+	}
+
+	targetProxy.UpdateToRuntime()
+	invalidateOAuth2CacheForEndpoint(targetProxy)
+
+	utils.SendOK(w)
 }
 
 // List, Update or Remove the exception paths for basic auth.
@@ -1277,10 +1476,19 @@ func ReverseProxyListDetail(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		targetEndpoint := dynamicproxy.CopyEndpoint(endpointRaw.(*dynamicproxy.ProxyEndpoint))
+		if targetEndpoint.AuthenticationProvider != nil && targetEndpoint.AuthenticationProvider.OAuth2 != nil {
+			targetEndpoint.AuthenticationProvider.OAuth2 = targetEndpoint.AuthenticationProvider.OAuth2.Clone()
+			targetEndpoint.AuthenticationProvider.OAuth2.ClientSecret = ""
+		}
 		js, _ := json.Marshal(targetEndpoint)
 		utils.SendJSONResponse(w, string(js))
 	} else if eptype == "root" {
-		js, _ := json.Marshal(dynamicProxyRouter.Root)
+		rootCopy := dynamicproxy.CopyEndpoint(dynamicProxyRouter.Root)
+		if rootCopy.AuthenticationProvider != nil && rootCopy.AuthenticationProvider.OAuth2 != nil {
+			rootCopy.AuthenticationProvider.OAuth2 = rootCopy.AuthenticationProvider.OAuth2.Clone()
+			rootCopy.AuthenticationProvider.OAuth2.ClientSecret = ""
+		}
+		js, _ := json.Marshal(rootCopy)
 		utils.SendJSONResponse(w, string(js))
 	} else {
 		utils.SendErrorResponse(w, "Invalid type given")
@@ -1324,6 +1532,10 @@ func ReverseProxyList(w http.ResponseWriter, r *http.Request) {
 				})
 			}
 			thisEndpoint.AuthenticationProvider.BasicAuthCredentials = cleanedCredentials
+			if thisEndpoint.AuthenticationProvider != nil && thisEndpoint.AuthenticationProvider.OAuth2 != nil {
+				thisEndpoint.AuthenticationProvider.OAuth2 = thisEndpoint.AuthenticationProvider.OAuth2.Clone()
+				thisEndpoint.AuthenticationProvider.OAuth2.ClientSecret = ""
+			}
 			results = append(results, thisEndpoint)
 			return true
 		})
@@ -1335,7 +1547,12 @@ func ReverseProxyList(w http.ResponseWriter, r *http.Request) {
 		js, _ := json.Marshal(results)
 		utils.SendJSONResponse(w, string(js))
 	} else if eptype == "root" {
-		js, _ := json.Marshal(dynamicProxyRouter.Root)
+		rootCopy := dynamicproxy.CopyEndpoint(dynamicProxyRouter.Root)
+		if rootCopy.AuthenticationProvider != nil && rootCopy.AuthenticationProvider.OAuth2 != nil {
+			rootCopy.AuthenticationProvider.OAuth2 = rootCopy.AuthenticationProvider.OAuth2.Clone()
+			rootCopy.AuthenticationProvider.OAuth2.ClientSecret = ""
+		}
+		js, _ := json.Marshal(rootCopy)
 		utils.SendJSONResponse(w, string(js))
 	} else {
 		utils.SendErrorResponse(w, "Invalid type given")

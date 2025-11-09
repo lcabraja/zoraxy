@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html>
+    <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="zoraxy.csrf.Token" content="{{.csrfToken}}">
+        <link rel="stylesheet" href="../script/semantic/semantic.min.css">
+        <script src="../script/jquery-3.6.0.min.js"></script>
+        <script src="../script/semantic/semantic.min.js"></script>
+        <script src="../script/utils.js"></script>
+    </head>
+    <body>
+        <link rel="stylesheet" href="../darktheme.css">
+        <script src="../script/darktheme.js"></script>
+        <br>
+        <div class="ui container">
+            <h3 class="ui header">OAuth2 Settings</h3>
+            <p>Configure the OAuth2/OpenID Connect client parameters for this proxy endpoint. Leave optional fields blank to inherit the global defaults.</p>
+            <form class="ui form" id="oauth2SettingsForm">
+                <div class="field required">
+                    <label for="oauth2ClientId">Client ID</label>
+                    <input type="text" id="oauth2ClientId" placeholder="Enter Client ID" autocomplete="off">
+                </div>
+                <div class="field">
+                    <label for="oauth2ClientSecret">Client Secret</label>
+                    <input type="password" id="oauth2ClientSecret" placeholder="Leave blank to keep existing secret" autocomplete="new-password">
+                    <div class="ui checkbox" style="margin-top: 0.6em;">
+                        <input type="checkbox" id="oauth2ClearSecret">
+                        <label for="oauth2ClearSecret">Clear stored secret</label>
+                    </div>
+                    <div class="ui tiny message" id="oauth2SecretStatus" style="display:none;margin-top:0.8em;"></div>
+                </div>
+                <div class="field">
+                    <label for="oauth2WellKnownUrl">Discovery URL</label>
+                    <input type="text" id="oauth2WellKnownUrl" placeholder="https://idp.example.com/.well-known/openid-configuration" autocomplete="off">
+                </div>
+                <div class="two fields">
+                    <div class="field">
+                        <label for="oauth2ServerUrl">Authorization URL</label>
+                        <input type="text" id="oauth2ServerUrl" placeholder="https://idp.example.com/oauth2/authorize" autocomplete="off">
+                    </div>
+                    <div class="field">
+                        <label for="oauth2TokenUrl">Token URL</label>
+                        <input type="text" id="oauth2TokenUrl" placeholder="https://idp.example.com/oauth2/token" autocomplete="off">
+                    </div>
+                </div>
+                <div class="two fields">
+                    <div class="field">
+                        <label for="oauth2UserInfoUrl">User Info URL</label>
+                        <input type="text" id="oauth2UserInfoUrl" placeholder="https://idp.example.com/oauth2/userinfo" autocomplete="off">
+                    </div>
+                    <div class="field">
+                        <label for="oauth2Scopes">Scopes</label>
+                        <input type="text" id="oauth2Scopes" placeholder="openid,email,profile" autocomplete="off">
+                    </div>
+                </div>
+                <div class="two fields">
+                    <div class="field">
+                        <label for="oauth2CodeChallengeMethod">Code Challenge Method</label>
+                        <div class="ui selection dropdown" id="oauth2CodeChallengeMethod">
+                            <input type="hidden">
+                            <i class="dropdown icon"></i>
+                            <div class="default text">Plain</div>
+                            <div class="menu">
+                                <div class="item" data-value="plain">Plain</div>
+                                <div class="item" data-value="PKCE">PKCE</div>
+                                <div class="item" data-value="PKCE_S256">PKCE (S256)</div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="field">
+                        <label for="oauth2ConfigurationCacheDuration">Configuration Cache Duration</label>
+                        <input type="text" id="oauth2ConfigurationCacheDuration" placeholder="e.g. 1m, 5m, 1h" autocomplete="off">
+                    </div>
+                </div>
+                <div class="ui hidden divider"></div>
+                <button class="ui primary button" type="submit"><i class="green check icon"></i> Save</button>
+                <button class="ui basic button" type="button" id="oauth2ResetBtn"><i class="undo icon"></i> Reset</button>
+                <button class="ui red basic button" type="button" id="oauth2RemoveBtn"><i class="trash icon"></i> Remove</button>
+            </form>
+        </div>
+
+        <script>
+            let editingEndpoint = {};
+
+            $('#oauth2CodeChallengeMethod').dropdown();
+            $('.ui.checkbox').checkbox();
+
+            if (window.location.hash.length > 1) {
+                try {
+                    editingEndpoint = JSON.parse(decodeURIComponent(window.location.hash.substring(1)));
+                } catch (ex) {
+                    console.warn('Unable to parse payload hash', ex);
+                }
+            }
+
+            function normalizeChallengeMethod(method) {
+                const value = (method || '').toUpperCase();
+                switch (value) {
+                    case 'PKCE':
+                        return 'PKCE';
+                    case 'PKCE_S256':
+                        return 'PKCE_S256';
+                    default:
+                        return 'plain';
+                }
+            }
+
+            function loadOAuth2Settings() {
+                if (!editingEndpoint.ep) {
+                    return;
+                }
+
+                $.get('/api/proxy/oauth2', { ep: editingEndpoint.ep }, function(data) {
+                    $('#oauth2ClientId').val(data.clientId || '');
+                    $('#oauth2ClientSecret').val('');
+                    $('#oauth2ClearSecret').prop('checked', false);
+                    $('#oauth2WellKnownUrl').val(data.wellKnownUrl || '');
+                    $('#oauth2ServerUrl').val(data.serverUrl || '');
+                    $('#oauth2TokenUrl').val(data.tokenUrl || '');
+                    $('#oauth2UserInfoUrl').val(data.userInfoUrl || '');
+                    $('#oauth2Scopes').val(data.scopes || '');
+                    $('#oauth2ConfigurationCacheDuration').val(data.configurationCacheDuration || '');
+                    const statusEl = $('#oauth2SecretStatus');
+                    if (data.clientSecretSet) {
+                        statusEl.text('A client secret is stored for this endpoint. Leave the field blank to keep it.');
+                        statusEl.show();
+                    } else {
+                        statusEl.hide();
+                    }
+                    $('#oauth2CodeChallengeMethod').dropdown('set selected', normalizeChallengeMethod(data.codeChallengeMethod));
+                }).fail(function(xhr) {
+                    console.error('Failed to load OAuth2 settings', xhr);
+                    parent.msgbox('Failed to load OAuth2 settings', false, 5000);
+                });
+            }
+
+            function buildPayload() {
+                const codeMethod = $('#oauth2CodeChallengeMethod').dropdown('get value') || 'plain';
+
+                const payload = {
+                    ep: editingEndpoint.ep,
+                    clientId: $('#oauth2ClientId').val().trim(),
+                    wellKnownUrl: $('#oauth2WellKnownUrl').val().trim(),
+                    serverUrl: $('#oauth2ServerUrl').val().trim(),
+                    tokenUrl: $('#oauth2TokenUrl').val().trim(),
+                    userInfoUrl: $('#oauth2UserInfoUrl').val().trim(),
+                    scopes: $('#oauth2Scopes').val().trim(),
+                    codeChallengeMethod: codeMethod,
+                    configurationCacheDuration: $('#oauth2ConfigurationCacheDuration').val().trim(),
+                };
+
+                const clientSecret = $('#oauth2ClientSecret').val();
+                const clearSecret = $('#oauth2ClearSecret').prop('checked');
+                if (clientSecret && clientSecret.length > 0) {
+                    payload.clientSecret = clientSecret;
+                } else if (clearSecret) {
+                    payload.clientSecret = '';
+                    payload.clearSecret = true;
+                }
+
+                return payload;
+            }
+
+            $('#oauth2SettingsForm').on('submit', function(event) {
+                event.preventDefault();
+
+                if (!editingEndpoint.ep) {
+                    parent.msgbox('Invalid endpoint', false, 4000);
+                    return;
+                }
+
+                const payload = buildPayload();
+
+                if (!payload.clientId) {
+                    parent.msgbox('Client ID is required', false, 4000);
+                    return;
+                }
+
+                if (!payload.clientSecret && !$('#oauth2ClearSecret').prop('checked') && $('#oauth2SecretStatus').is(':hidden')) {
+                    parent.msgbox('Client secret is required', false, 4000);
+                    return;
+                }
+
+                $.cjax({
+                    url: '/api/proxy/oauth2',
+                    method: 'POST',
+                    data: payload,
+                    success: function(resp) {
+                        if (resp && resp.error !== undefined) {
+                            parent.msgbox(resp.error, false, 5000);
+                            return;
+                        }
+                        parent.msgbox('OAuth2 settings saved', true);
+                        loadOAuth2Settings();
+                    },
+                    error: function(xhr) {
+                        console.error('Failed to save OAuth2 settings', xhr);
+                        parent.msgbox('Failed to save OAuth2 settings', false, 5000);
+                    }
+                });
+            });
+
+            $('#oauth2ResetBtn').on('click', function() {
+                loadOAuth2Settings();
+            });
+
+            $('#oauth2RemoveBtn').on('click', function() {
+                if (!editingEndpoint.ep) {
+                    parent.msgbox('Invalid endpoint', false, 4000);
+                    return;
+                }
+                if (!confirm('Remove OAuth2 configuration for this endpoint?')) {
+                    return;
+                }
+
+                $.cjax({
+                    url: '/api/proxy/oauth2',
+                    method: 'DELETE',
+                    data: { ep: editingEndpoint.ep },
+                    success: function(resp) {
+                        if (resp && resp.error !== undefined) {
+                            parent.msgbox(resp.error, false, 5000);
+                            return;
+                        }
+                        parent.msgbox('OAuth2 settings removed', true);
+                        loadOAuth2Settings();
+                    },
+                    error: function(xhr) {
+                        console.error('Failed to remove OAuth2 settings', xhr);
+                        parent.msgbox('Failed to remove OAuth2 settings', false, 5000);
+                    }
+                });
+            });
+
+            loadOAuth2Settings();
+        </script>
+    </body>
+</html>
+
